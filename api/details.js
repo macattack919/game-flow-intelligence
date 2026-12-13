@@ -91,6 +91,71 @@ export default async function handler(req, res) {
     return output;
   }
 
+
+function getPlayerStats(summary, teamId) {
+  const team = (summary?.boxscore?.players || []).find(item => String(item.team?.id) === String(teamId));
+  if (!team) return [];
+  const players = [];
+  for (const group of team.statistics || []) {
+    const names = group.names || group.labels || [];
+    for (const athlete of group.athletes || []) {
+      const stats = {};
+      (athlete.stats || []).forEach((value, index) => { if (names[index]) stats[names[index]] = value; });
+      players.push({
+        id: athlete.athlete?.id || athlete.id || null,
+        name: athlete.athlete?.displayName || athlete.athlete?.shortName || athlete.athlete?.fullName || athlete.name || "Unknown player",
+        starter: athlete.starter ?? null,
+        active: athlete.active ?? null,
+        stats
+      });
+    }
+  }
+  return players;
+}
+function buildLineup(players, plays, teamId) {
+  const roster = players || [];
+  const starters = roster.filter(player => (player.starter === true || String(player.starter).toLowerCase() === "true") && player.id);
+  const playerIds = new Set(roster.map(player => String(player.id)));
+  const onCourt = new Set(starters.map(player => String(player.id)));
+  const orderedPlays = [...(plays || [])].sort((a,b) => (Number(a.sequenceNumber ?? a.sequence) || 0) - (Number(b.sequenceNumber ?? b.sequence) || 0));
+  let substitutionsApplied = 0, substitutionsUnresolved = 0, substitutionsDetected = 0;
+  for (const play of orderedPlays) {
+    if (!/substitut|enters the game|leaves the game/i.test(play.text || "")) continue;
+    if (play.team?.id && String(play.team.id) !== String(teamId)) continue;
+    substitutionsDetected++;
+    const participants = (play.participants || []).map(p => ({
+      id: String(p.athlete?.id || p.id || ""),
+      role: String(p.type?.text || p.type?.name || p.role || "").toLowerCase()
+    })).filter(p => p.id && playerIds.has(p.id));
+    const entering = participants.find(p => /in|enter|substitut.*in/.test(p.role));
+    const leaving = participants.find(p => /out|leave|substitut.*out/.test(p.role));
+    if (entering && leaving && entering.id !== leaving.id) {
+      onCourt.delete(leaving.id); onCourt.add(entering.id); substitutionsApplied++;
+    } else substitutionsUnresolved++;
+  }
+  const valid = starters.length === 5 && onCourt.size === 5 && substitutionsUnresolved === 0;
+  return {
+    available: valid,
+    status: starters.length !== 5 ? "starting-five-unconfirmed" : substitutionsUnresolved ? "substitutions-unconfirmed" : onCourt.size === 5 ? "live-lineup-tracked" : "lineup-unconfirmed",
+    starterCount: starters.length, substitutionsDetected, substitutionsApplied, substitutionsUnresolved,
+    starters: starters.map(p => String(p.id)), onCourt: valid ? [...onCourt] : []
+  };
+}
+function lineupData(summary, plays, homeId, awayId) {
+  const homePlayers = getPlayerStats(summary, homeId), awayPlayers = getPlayerStats(summary, awayId);
+  const home = buildLineup(homePlayers, plays, homeId), away = buildLineup(awayPlayers, plays, awayId);
+  return {
+    homePlayers, awayPlayers,
+    lineupTracking: {
+      available: home.available && away.available,
+      status: home.available && away.available ? "live-lineup-tracked" : "lineup-unconfirmed",
+      source: "ESPN live box-score starter flags + structured substitution events",
+      home, away,
+      confidence: home.available && away.available ? "starter-flags-and-structured-substitution-events" : "unconfirmed"
+    }
+  };
+}
+
   function numberOrNull(value) {
     if (value === null || value === undefined || value === "") return null;
     const parsed = Number(value);
@@ -134,9 +199,13 @@ export default async function handler(req, res) {
       const away = competitors.find(team => team.homeAway === "away");
       const plays = (summary.plays || []).map(mapPlay);
 
+      const lineups = lineupData(summary, summary.plays || [], home?.id, away?.id);
       details[eventId] = {
         homeStats: getTeamStats(summary, home?.id),
         awayStats: getTeamStats(summary, away?.id),
+        homePlayers: lineups.homePlayers,
+        awayPlayers: lineups.awayPlayers,
+        lineupTracking: lineups.lineupTracking,
         scoreboard: situation ? {
           home: mapSituationTeam(situation.homeTimeouts, situation.homeFouls),
           away: mapSituationTeam(situation.awayTimeouts, situation.awayFouls)
