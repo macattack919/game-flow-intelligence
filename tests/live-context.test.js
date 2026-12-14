@@ -197,3 +197,36 @@ test("uses ESPN fouls-to-give for NBA bonus status when bonusState is absent", (
   assert.equal(result.home.bonus, "B");
   assert.equal(result.away.bonus, null);
 });
+
+
+test("flags NCAA media-timeout checkpoints only after the game clock reaches them", () => {
+  const before = buildLiveContext({ league: "ncaa", period: 1, clock: "16:01" });
+  assert.equal(before.mediaTimeout, null);
+  const due = buildLiveContext({ league: "ncaa", period: 1, clock: "15:59" });
+  assert.equal(due.mediaTimeout?.due, true);
+  assert.equal(due.mediaTimeout?.checkpoint, 16);
+  assert.equal(due.mediaTimeout?.checkpointLabel, "16:00");
+});
+
+test("clears a media-timeout checkpoint only when a media timeout event is recorded", () => {
+  const teamTimeout = buildLiveContext({
+    league: "ncaa", period: 1, clock: "15:30",
+    plays: [{ period: 1, clock: "15:45", typeText: "Team Timeout" }]
+  });
+  assert.equal(teamTimeout.mediaTimeout?.checkpoint, 16);
+  const mediaTimeout = buildLiveContext({
+    league: "ncaa", period: 1, clock: "15:30",
+    plays: [{ period: 1, clock: "15:45", typeText: "Media Timeout" }]
+  });
+  assert.equal(mediaTimeout.mediaTimeout, null);
+});
+
+test("advances to the next NCAA media-timeout checkpoint and ignores overtime", () => {
+  const nextDue = buildLiveContext({
+    league: "ncaa", period: 2, clock: "11:59",
+    plays: [{ period: 2, clock: "15:50", typeText: "TV Timeout" }]
+  });
+  assert.equal(nextDue.mediaTimeout?.checkpoint, 12);
+  const overtime = buildLiveContext({ league: "ncaa", period: 3, clock: "4:30" });
+  assert.equal(overtime.mediaTimeout, null);
+});
